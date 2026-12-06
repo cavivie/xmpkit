@@ -209,7 +209,12 @@ impl XmpMeta {
             };
             let key = format!("{}:{}", ns_uri, name);
             let node = value_to_node(value, &ns_uri, &self.namespaces)?;
-            root.set_field(key, node);
+            // A simple value set on an existing simple node replaces only the
+            // value, so the node keeps its qualifiers (e.g. xml:lang).
+            match (root.get_field_mut(&key), node) {
+                (Some(Node::Simple(held)), Node::Simple(new)) => held.value = new.value,
+                (_, node) => root.set_field(key, node),
+            }
         } else {
             let parent_components = &parsed.components[..parsed.components.len() - 1];
             let parent_node =
@@ -234,7 +239,10 @@ impl XmpMeta {
                     };
                     let key = self.resolve_field_key(&parent_ns_uri, name);
                     let node = value_to_node(value, &parent_ns_uri, &self.namespaces)?;
-                    structure.set_field(key, node);
+                    match (structure.get_field_mut(&key), node) {
+                        (Some(Node::Simple(held)), Node::Simple(new)) => held.value = new.value,
+                        (_, node) => structure.set_field(key, node),
+                    }
                 }
                 PathComponent::Index(idx) => {
                     if *idx == 0 {
@@ -251,7 +259,10 @@ impl XmpMeta {
                         array.append(Node::simple(""));
                     }
                     if let Some(item) = array.get_mut(idx_0) {
-                        *item = node;
+                        match (item.as_simple_mut(), node) {
+                            (Some(held), Node::Simple(new)) => held.value = new.value,
+                            (_, node) => *item = node,
+                        }
                     }
                 }
             }
@@ -1261,6 +1272,69 @@ mod tests {
 
         let value = meta.get_property("http://ns.adobe.com/xap/1.0/", "CreatorTool");
         assert_eq!(value, Some(XmpValue::String("TestApp".to_string())));
+    }
+
+    #[test]
+    fn test_set_property_keeps_qualifiers_of_array_item() {
+        let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Old title</rdf:li></rdf:Alt></dc:title>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>"#;
+        let mut meta = XmpMeta::parse(xml).unwrap();
+        meta.set_property(
+            "http://purl.org/dc/elements/1.1/",
+            "title[1]",
+            XmpValue::String("New title".to_string()),
+        )
+        .unwrap();
+
+        let serialized = meta.serialize().unwrap();
+        assert!(serialized.contains(r#"<rdf:li xml:lang="x-default">New title</rdf:li>"#));
+    }
+
+    #[test]
+    fn test_set_property_keeps_qualifiers_of_simple_property() {
+        let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:source xml:lang="en">Old source</dc:source>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>"#;
+        let mut meta = XmpMeta::parse(xml).unwrap();
+        meta.set_property(
+            "http://purl.org/dc/elements/1.1/",
+            "source",
+            XmpValue::String("New source".to_string()),
+        )
+        .unwrap();
+
+        let serialized = meta.serialize().unwrap();
+        assert!(serialized.contains(r#"<dc:source xml:lang="en">New source</dc:source>"#));
+    }
+
+    #[test]
+    fn test_set_property_keeps_qualifiers_of_structure_field() {
+        let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmpTPg="http://ns.adobe.com/xap/1.0/t/pg/" xmlns:stDim="http://ns.adobe.com/xap/1.0/sType/Dimensions#">
+<xmpTPg:MaxPageSize rdf:parseType="Resource"><stDim:unit xml:lang="en">inch</stDim:unit></xmpTPg:MaxPageSize>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>"#;
+        let mut meta = XmpMeta::parse(xml).unwrap();
+        meta.set_property(
+            "http://ns.adobe.com/xap/1.0/t/pg/",
+            "MaxPageSize/stDim:unit",
+            XmpValue::String("cm".to_string()),
+        )
+        .unwrap();
+
+        let serialized = meta.serialize().unwrap();
+        assert!(serialized.contains(r#"<stDim:unit xml:lang="en">cm</stDim:unit>"#));
     }
 
     #[test]
